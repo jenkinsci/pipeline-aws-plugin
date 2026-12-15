@@ -21,9 +21,11 @@
 
 package de.taimos.pipeline.aws;
 
+import hudson.model.Result;
 import org.assertj.core.api.Assertions;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,14 +36,20 @@ import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CommonPrefix;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.s3.model.S3Error;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -72,6 +80,8 @@ class S3DeleteStepTests {
 		AWSClientFactory.setFactoryDelegate(x -> this.s3Client);
 		when(this.s3Client.listObjectsV2Paginator(any(ListObjectsV2Request.class)))
 				.thenAnswer(invocation -> new ListObjectsV2Iterable(this.s3Client, invocation.getArgument(0)));
+		when(this.s3Client.deleteObjects(any(DeleteObjectsRequest.class)))
+				.thenReturn(DeleteObjectsResponse.builder().build());
 	}
 
 	@AfterEach
@@ -117,15 +127,79 @@ class S3DeleteStepTests {
 		);
 		this.jenkinsRule.assertBuildStatusSuccess(job.scheduleBuild2(0));
 
-		ArgumentCaptor<DeleteObjectRequest> captor = ArgumentCaptor.forClass(DeleteObjectRequest.class);
-		verify(this.s3Client, times(3)).deleteObject(captor.capture());
+		ArgumentCaptor<DeleteObjectsRequest> captor = ArgumentCaptor.forClass(DeleteObjectsRequest.class);
+		verify(this.s3Client).deleteObjects(captor.capture());
+		verify(this.s3Client, never()).deleteObject(any(DeleteObjectRequest.class));
+		Assertions.assertThat(captor.getValue().bucket()).isEqualTo("my-bucket");
+		Assertions.assertThat(captor.getValue().delete().objects())
+				.extracting(ObjectIdentifier::key)
+				.containsExactlyInAnyOrder("top/one", "top/two", "top/nested/three");
+	}
+
+	/**
+	 * DeleteObjects takes at most 1000 keys per request, so a larger folder must be split into
+	 * batches - and every key must still be logged and deleted exactly once.
+	 */
+	@Test
+	void deleteFolderBatchesAtMostAThousandKeysPerRequest() throws Exception {
+		when(this.s3Client.headObject(any(HeadObjectRequest.class)))
+				.thenThrow(NoSuchKeyException.builder().statusCode(404).build());
+		List<S3Object> objects = new ArrayList<>();
+		for (int i = 0; i < 2500; i++) {
+			objects.add(S3Object.builder().key("big/" + i).build());
+		}
+		when(this.s3Client.listObjectsV2(any(ListObjectsV2Request.class)))
+				.thenReturn(ListObjectsV2Response.builder().contents(objects).build());
+
+		WorkflowJob job = this.jenkinsRule.jenkins.createProject(WorkflowJob.class, "s3DeleteBigFolder");
+		job.setDefinition(new CpsFlowDefinition("""
+                node {
+                  s3Delete(bucket: 'my-bucket', path: 'big/')
+                }
+                """, true)
+		);
+		WorkflowRun run = this.jenkinsRule.assertBuildStatusSuccess(job.scheduleBuild2(0));
+
+		ArgumentCaptor<DeleteObjectsRequest> captor = ArgumentCaptor.forClass(DeleteObjectsRequest.class);
+		verify(this.s3Client, times(3)).deleteObjects(captor.capture());
 		Assertions.assertThat(captor.getAllValues())
-				.extracting(DeleteObjectRequest::bucket, DeleteObjectRequest::key)
-				.containsExactlyInAnyOrder(
-						Assertions.tuple("my-bucket", "top/one"),
-						Assertions.tuple("my-bucket", "top/two"),
-						Assertions.tuple("my-bucket", "top/nested/three")
-				);
+				.extracting(request -> request.delete().objects().size())
+				.containsExactly(1000, 1000, 500);
+		Assertions.assertThat(captor.getAllValues())
+				.flatExtracting(request -> request.delete().objects())
+				.extracting(ObjectIdentifier::key)
+				.doesNotHaveDuplicates()
+				.hasSize(2500);
+		this.jenkinsRule.assertLogContains("Deleting object at s3://my-bucket/big/2499", run);
+	}
+
+	/**
+	 * DeleteObjects reports per-key failures in its response instead of throwing, so the step has
+	 * to turn them into a failure itself - a per-key deleteObject call used to throw.
+	 */
+	@Test
+	void deleteFolderFailsWhenAKeyCannotBeDeleted() throws Exception {
+		when(this.s3Client.headObject(any(HeadObjectRequest.class)))
+				.thenThrow(NoSuchKeyException.builder().statusCode(404).build());
+		when(this.s3Client.listObjectsV2(any(ListObjectsV2Request.class)))
+				.thenReturn(ListObjectsV2Response.builder()
+						.contents(S3Object.builder().key("top/one").build(), S3Object.builder().key("top/locked").build())
+						.build());
+		when(this.s3Client.deleteObjects(any(DeleteObjectsRequest.class)))
+				.thenReturn(DeleteObjectsResponse.builder()
+						.errors(S3Error.builder().key("top/locked").code("AccessDenied").message("Access Denied").build())
+						.build());
+
+		WorkflowJob job = this.jenkinsRule.jenkins.createProject(WorkflowJob.class, "s3DeleteDenied");
+		job.setDefinition(new CpsFlowDefinition("""
+                node {
+                  s3Delete(bucket: 'my-bucket', path: 'top/')
+                }
+                """, true)
+		);
+		WorkflowRun run = this.jenkinsRule.buildAndAssertStatus(Result.FAILURE, job);
+		this.jenkinsRule.assertLogContains("top/locked", run);
+		this.jenkinsRule.assertLogContains("AccessDenied", run);
 	}
 
 	/**

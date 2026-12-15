@@ -35,9 +35,14 @@ import org.kohsuke.stapler.DataBoundConstructor;
 
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CommonPrefix;
+import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.s3.model.S3Error;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import com.google.common.base.Preconditions;
 
@@ -52,6 +57,9 @@ import hudson.model.TaskListener;
  * and removes all content, as well.
  */
 public class S3DeleteStep extends AbstractS3Step {
+	/** The most keys S3 accepts in one DeleteObjects request. */
+	private static final int MAX_KEYS_PER_DELETE = 1000;
+
 	/**
 	 * This is the bucket name.
 	 */
@@ -150,11 +158,28 @@ public class S3DeleteStep extends AbstractS3Step {
 
 					this.searchObjectsRecursively(s3Client, objectsToDelete);
 
-					// Go through all of the objects that we want to delete and actually delete them.
-					for (String objectToDelete : objectsToDelete) {
-						Execution.this.getContext().get(TaskListener.class).getLogger().format("Deleting object at s3://%s/%s%n", bucket, objectToDelete);
-						// TODO Use deleteObjects to reduce API calls
-						s3Client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(objectToDelete).build());
+					// Delete the objects in batches, one DeleteObjects request per batch.
+					for (int start = 0; start < objectsToDelete.size(); start += MAX_KEYS_PER_DELETE) {
+						List<String> batch = objectsToDelete.subList(start, Math.min(start + MAX_KEYS_PER_DELETE, objectsToDelete.size()));
+						this.deleteBatch(s3Client, batch);
+					}
+				}
+
+				private void deleteBatch(S3Client s3Client, List<String> keys) throws IOException, InterruptedException {
+					List<ObjectIdentifier> identifiers = new ArrayList<>(keys.size());
+					for (String key : keys) {
+						Execution.this.getContext().get(TaskListener.class).getLogger().format("Deleting object at s3://%s/%s%n", bucket, key);
+						identifiers.add(ObjectIdentifier.builder().key(key).build());
+					}
+					DeleteObjectsResponse response = s3Client.deleteObjects(DeleteObjectsRequest.builder()
+							.bucket(bucket)
+							.delete(Delete.builder().objects(identifiers).quiet(true).build())
+							.build());
+					// DeleteObjects reports per-key failures in the response instead of throwing.
+					if (response.hasErrors() && !response.errors().isEmpty()) {
+						S3Error error = response.errors().get(0);
+						throw new IOException(String.format("Failed to delete %d object(s) from s3://%s, first: %s (%s: %s)",
+								response.errors().size(), bucket, error.key(), error.code(), error.message()));
 					}
 				}
 
