@@ -32,6 +32,9 @@
             <option value="AwsExecRead">AwsExecRead</option>
         </select>
     </f:entry>
+	<f:entry title="${%Redirect Location}" field="redirectLocation">
+		<f:textbox />
+	</f:entry>
 	<f:entry title="${%Enable Path-style Access}" field="pathStyleAccessEnabled">
 		<f:checkbox />
 	</f:entry>

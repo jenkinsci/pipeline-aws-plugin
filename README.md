@@ -383,6 +383,12 @@ Copy file between S3 buckets.
 s3Copy(fromBucket:'my-bucket', fromPath:'path/to/source/file.txt', toBucket:'other-bucket', toPath:'path/to/destination/file.txt')
 ```
 
+A redirect location can be set on the copied file, as with `s3Upload`.
+
+```groovy
+s3Copy(fromBucket:'my-bucket', fromPath:'path/to/source/file.txt', toBucket:'other-bucket', toPath:'path/to/destination/file.txt', redirectLocation: '/redirect')
+```
+
 
 ### s3Delete
 
