@@ -110,6 +110,7 @@ class S3CopyStepTests {
 		Assertions.assertThat(request.destinationKey()).isEqualTo("c/d.txt");
 		// nothing to override, so the source object's metadata is carried across untouched
 		Assertions.assertThat(request.metadataDirective()).isNull();
+		Assertions.assertThat(request.websiteRedirectLocation()).isNull();
 	}
 
 	@Test
@@ -143,6 +144,19 @@ class S3CopyStepTests {
 		Assertions.assertThat(request.cacheControl()).isEqualTo("no-cache");
 		Assertions.assertThat(request.contentType()).isEqualTo("text/plain");
 		Assertions.assertThat(request.contentDisposition()).isEqualTo("attachment");
+	}
+
+	/**
+	 * redirectLocation is system metadata, so like the other overrides it only takes effect with
+	 * METADATA_DIRECTIVE=REPLACE; without it S3 copies the source object's redirect instead.
+	 */
+	@Test
+	void redirectLocationIsSetOnTheCopyRequest() throws Exception {
+		CopyObjectRequest request = this.runAndCapture("s3CopyRedirect",
+				"fromBucket: 'src', fromPath: 'a', toBucket: 'dst', toPath: 'c', redirectLocation: '/redirect'");
+
+		Assertions.assertThat(request.websiteRedirectLocation()).isEqualTo("/redirect");
+		Assertions.assertThat(request.metadataDirective()).isEqualTo(MetadataDirective.REPLACE);
 	}
 
 	@Test

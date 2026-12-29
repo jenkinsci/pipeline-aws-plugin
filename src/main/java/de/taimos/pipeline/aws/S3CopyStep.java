@@ -59,6 +59,7 @@ public class S3CopyStep extends AbstractS3Step {
 	private String contentType;
 	private String contentDisposition;
 	private String sseAlgorithm;
+	private String redirectLocation;
 
 	@DataBoundConstructor
 	public S3CopyStep(String fromBucket, String fromPath, String toBucket, String toPath, boolean pathStyleAccessEnabled, boolean payloadSigningEnabled) {
@@ -156,6 +157,15 @@ public class S3CopyStep extends AbstractS3Step {
 		this.sseAlgorithm = sseAlgorithm;
 	}
 
+	public String getRedirectLocation() {
+		return this.redirectLocation;
+	}
+
+	@DataBoundSetter
+	public void setRedirectLocation(String redirectLocation) {
+		this.redirectLocation = redirectLocation;
+	}
+
 	@Override
 	public StepExecution start(StepContext context) throws Exception {
 		return new S3CopyStep.Execution(this, context);
@@ -205,6 +215,7 @@ public class S3CopyStep extends AbstractS3Step {
 			final String contentType = this.step.getContentType();
 			final String contentDisposition = this.step.getContentDisposition();
 			final String sseAlgorithm = this.step.getSseAlgorithm();
+			final String redirectLocation = this.step.getRedirectLocation();
 			final S3ClientOptions s3ClientOptions = this.step.createS3ClientOptions();
 			final EnvVars envVars = this.getContext().get(EnvVars.class);
 
@@ -229,7 +240,7 @@ public class S3CopyStep extends AbstractS3Step {
 					.destinationBucket(toBucket).destinationKey(toPath);
 
 			// Add metadata
-			if (metadatas.size() > 0 || (cacheControl != null && !cacheControl.isEmpty()) || (contentType != null && !contentType.isEmpty()) || (contentDisposition != null && !contentDisposition.isEmpty())|| (sseAlgorithm != null && !sseAlgorithm.isEmpty())) {
+			if (metadatas.size() > 0 || (cacheControl != null && !cacheControl.isEmpty()) || (contentType != null && !contentType.isEmpty()) || (contentDisposition != null && !contentDisposition.isEmpty())|| (sseAlgorithm != null && !sseAlgorithm.isEmpty()) || (redirectLocation != null && !redirectLocation.isEmpty())) {
 				// v1 carried these in an ObjectMetadata attached to the request; v2 puts them on the
 				// request itself. REPLACE is what withNewObjectMetadata implied - without it S3 copies
 				// the source object's metadata and ignores everything set here.
@@ -249,6 +260,9 @@ public class S3CopyStep extends AbstractS3Step {
 				if (sseAlgorithm != null && !sseAlgorithm.isEmpty()) {
 					// String overload rather than fromValue - see S3UploadOptions for why.
 					request.serverSideEncryption(sseAlgorithm);
+				}
+				if (redirectLocation != null && !redirectLocation.isEmpty()) {
+					request.websiteRedirectLocation(redirectLocation);
 				}
 			}
 
